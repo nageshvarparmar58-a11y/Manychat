@@ -75,6 +75,7 @@ export const stepTypes = z.enum([
   "countCharacters",
   "performAction",
   "callApi",
+  "executeJavascript",
   "splitTraffic",
   "make",
 

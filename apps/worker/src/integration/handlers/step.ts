@@ -99,6 +99,7 @@ import {
   formatDate,
   generateCode,
   getDataFromJSON,
+  handleExecuteJavascript,
 } from "./tool-handler"
 
 export async function sendFlowMessage(
@@ -355,6 +356,7 @@ export const flowStepHandlers: Record<
   [stepTypes.enum.blockContact]: stepBlockContact,
   [stepTypes.enum.callApi]: externalRequest,
   [stepTypes.enum.make]: handleMakeStep,
+  [stepTypes.enum.executeJavascript]: handleExecuteJavascript,
   [stepTypes.enum.cancelContactInput]: undefined,
   [stepTypes.enum.clearCustomField]: clearContactCustomField,
   [stepTypes.enum.countCharacters]: countCharacters,
