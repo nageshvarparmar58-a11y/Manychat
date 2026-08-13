@@ -146,6 +146,24 @@ export const registerSchedules = async () => {
     },
   )
 
+  await scheduleQueue.upsertJobScheduler(
+    ScheduleJobData.scanAppointmentReminders,
+    {
+      pattern: "*/5 * * * *",
+    },
+    {
+      name: ScheduleJobData.scanAppointmentReminders,
+      data: {
+        type: ScheduleJobData.scanAppointmentReminders,
+        // No triggeredAt here: this job data is persisted once by BullMQ's
+        // job scheduler at registration time and reused verbatim on every
+        // cron firing, so a timestamp computed here would go stale. The
+        // handler computes its own triggeredAt at execution time instead.
+        data: {},
+      },
+    },
+  )
+
   if (isCloud) {
     await scheduleQueue.upsertJobScheduler(
       ScheduleJobData.syncUserQuota,
