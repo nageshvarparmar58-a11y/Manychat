@@ -1970,6 +1970,11 @@
     },
     "bookingDate": {
       "label": "Booking Date"
+    },
+    "n8nEvents": {
+      "label": "Hændelser",
+      "placeholder": "Skriv et hændelsenavn og tryk på Enter",
+      "description": "Tilføj et eller flere hændelsenavne. Når n8n tilføjer et webhook for en af disse hændelser, sendes data til det, når dette trin køres."
     }
   },
   "flows": {
@@ -2017,6 +2022,7 @@
       "broadcastActions": "Broadcast Handlinger",
       "callApi": "External API Anmodning",
       "make": "Make",
+      "triggerN8n": "Trigger n8n",
       "triggers": "Triggers",
       "questionnaires": "Questionnaires",
       "setUpCoupon": "Set up Kupon",

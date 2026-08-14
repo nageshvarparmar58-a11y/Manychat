@@ -111,25 +111,34 @@ export async function appointmentScheduling(
         const pickerUrl = new URL("/booking/picker", appUrl)
         pickerUrl.searchParams.set("token", token)
 
-        await chatQueue.add(ChatJobAction.sendChatMessage, {
-          type: ChatJobAction.sendChatMessage,
-          data: {
-            conversation,
-            contactInbox,
-            text: copy.bookingPrompt,
-            quickReplies: [
-              {
-                id: createId(),
-                label: copy.bookingButton,
-                buttonType: "url",
-                url: pickerUrl.toString(),
-                messengerExtensions: true,
-              },
-            ],
-            trackingContext: props.trackingContext,
-            metadata,
+        // Deterministic jobId: the future-appointment check above isn't
+        // locked, so two concurrent executions of this step (double-tap,
+        // webhook retry) can both reach here before either has booked. This
+        // collapses a duplicate send into a no-op instead of messaging the
+        // contact twice.
+        await chatQueue.add(
+          ChatJobAction.sendChatMessage,
+          {
+            type: ChatJobAction.sendChatMessage,
+            data: {
+              conversation,
+              contactInbox,
+              text: copy.bookingPrompt,
+              quickReplies: [
+                {
+                  id: createId(),
+                  label: copy.bookingButton,
+                  buttonType: "url",
+                  url: pickerUrl.toString(),
+                  messengerExtensions: true,
+                },
+              ],
+              trackingContext: props.trackingContext,
+              metadata,
+            },
           },
-        })
+          { jobId: `appointment-picker-${conversation.id}-${step.id}` },
+        )
 
         return { status: "wait", result: null }
       }

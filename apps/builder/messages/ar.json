@@ -2044,6 +2044,11 @@
     },
     "bookingDate": {
       "label": "Booking Date"
+    },
+    "n8nEvents": {
+      "label": "الأحداث",
+      "placeholder": "اكتب اسم حدث واضغط Enter",
+      "description": "أضف اسم حدث واحدًا أو أكثر. عندما يربط n8n خطاف ويب بأحد هذه الأحداث، تُرسل إليه البيانات عند تشغيل هذه الخطوة."
     }
   },
   "flows": {
@@ -2091,6 +2096,7 @@
       "broadcastActions": "إجراءات البث",
       "callApi": "طلب API خارجي",
       "make": "Make",
+      "triggerN8n": "Trigger n8n",
       "triggers": "المحفزات",
       "questionnaires": "الاستبيانات",
       "setUpCoupon": "إعداد كوبون",

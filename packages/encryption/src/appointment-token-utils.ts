@@ -15,6 +15,16 @@ export type AppointmentTokenPayload = z.infer<
   typeof appointmentTokenPayloadSchema
 >
 
+// Distinguishes "the token itself is bad" (expired, tampered, wrong shape —
+// retrying won't help, safe to tell the user) from unexpected/infra errors
+// (DB/Redis blips) that callers should treat as failures and let retry.
+export class AppointmentTokenInvalidException extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "AppointmentTokenInvalidException"
+  }
+}
+
 export async function signAppointmentToken<TPayload extends object>(
   payload: TPayload,
   aad: string,
@@ -31,7 +41,9 @@ export async function verifyAppointmentToken<TPayload>(
   const json = Buffer.from(token, "base64url").toString("utf8")
   const encrypted = encryptedDataSchema.parse(JSON.parse(json))
   if (encrypted.aad !== aad) {
-    throw new Error("Appointment token type mismatch")
+    throw new AppointmentTokenInvalidException(
+      "Appointment token type mismatch",
+    )
   }
   const payload = await encryptUtils.decryptObject(encrypted, schema, aad)
   const expiresAt =
@@ -39,7 +51,7 @@ export async function verifyAppointmentToken<TPayload>(
       ? payload.expiresAt
       : undefined
   if (typeof expiresAt !== "number" || expiresAt < Date.now()) {
-    throw new Error("Appointment token has expired")
+    throw new AppointmentTokenInvalidException("Appointment token has expired")
   }
   return payload
 }

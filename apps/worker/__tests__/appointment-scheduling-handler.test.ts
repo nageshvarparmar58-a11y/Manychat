@@ -147,19 +147,25 @@ describe("appointmentScheduling handler", () => {
       nodeId: "node-from-props",
       selectedDateCustomFieldId: "field-1",
     })
-    expect(chatQueueAdd).toHaveBeenCalledWith("sendChatMessage", {
-      type: "sendChatMessage",
-      data: expect.objectContaining({
-        text: "Chọn thời gian đặt lịch",
-        quickReplies: [
-          expect.objectContaining({
-            label: "Chọn ngày",
-            buttonType: "url",
-            url: "https://app.example.test/booking/picker?token=webview-token",
-          }),
-        ],
-      }),
-    })
+    expect(chatQueueAdd).toHaveBeenCalledWith(
+      "sendChatMessage",
+      {
+        type: "sendChatMessage",
+        data: expect.objectContaining({
+          text: "Chọn thời gian đặt lịch",
+          quickReplies: [
+            expect.objectContaining({
+              label: "Chọn ngày",
+              buttonType: "url",
+              url: "https://app.example.test/booking/picker?token=webview-token",
+            }),
+          ],
+        }),
+      },
+      // Deterministic jobId dedupes a duplicate send from two concurrent
+      // executions of this step for the same conversation.
+      { jobId: "appointment-picker-conversation-1-step-1" },
+    )
     expect(result).toEqual({ status: "wait", result: null })
   })
 

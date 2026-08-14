@@ -1,9 +1,12 @@
 import type { z } from "zod"
 import {
+  AppointmentTokenInvalidException,
   appointmentTokenPayloadSchema,
   signAppointmentToken,
   verifyAppointmentToken,
 } from "./appointment-token-utils"
+
+export { AppointmentTokenInvalidException } from "./appointment-token-utils"
 
 const TOKEN_AAD = "appointment-cancel-token"
 const DEFAULT_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000
@@ -52,7 +55,9 @@ export async function verifyAppointmentCancelPostback(
 ): Promise<AppointmentCancelPayload> {
   const token = parseAppointmentCancelPostback(payload)
   if (!token) {
-    throw new Error("Invalid appointment cancel postback")
+    throw new AppointmentTokenInvalidException(
+      "Invalid appointment cancel postback",
+    )
   }
   return await verifyAppointmentCancelToken(token)
 }

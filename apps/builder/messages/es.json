@@ -2044,6 +2044,11 @@
     },
     "bookingDate": {
       "label": "Booking Date"
+    },
+    "n8nEvents": {
+      "label": "Eventos",
+      "placeholder": "Escribe el nombre de un evento y pulsa Enter",
+      "description": "Añade uno o más nombres de eventos. Cuando n8n vincula un webhook a uno de estos eventos, se envían datos a él cuando se ejecuta este paso."
     }
   },
   "flows": {
@@ -2091,6 +2096,7 @@
       "broadcastActions": "Broadcast Acciones",
       "callApi": "Solicitud de API externa",
       "make": "Make",
+      "triggerN8n": "Trigger n8n",
       "triggers": "Desencadenadores",
       "questionnaires": "Cuestionarios",
       "setUpCoupon": "Establecer up Coupon",

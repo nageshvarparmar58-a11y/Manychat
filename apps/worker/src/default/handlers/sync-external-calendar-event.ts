@@ -13,10 +13,9 @@ import {
   createGoogleCalendarEvent,
 } from "../../services/appointment-external-calendar-provider"
 
-// NOTE: There is no cron reconciler for appointments stuck at
-// externalSyncStatus "pending" (e.g. a dead-lettered job, or the
-// connection-missing early return below) — unlike reconcileMetaCatalogSyncs
-// for the sibling Meta Catalog sync feature. Follow-up needed.
+// There is no cron reconciler for appointments stuck at externalSyncStatus
+// "pending" (e.g. a dead-lettered job, or the connection-missing early return
+// below) — recovery is manual (support re-triggers the sync) until one exists.
 
 const appointmentSummary = (input: { calendarName: string }) =>
   `Appointment: ${input.calendarName}`

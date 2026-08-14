@@ -19,6 +19,7 @@ import {
   finalizeContactProfile,
   normalizeLanguage,
 } from "@chatbotx.io/business/contact-locale"
+import { ChatbotXException } from "@chatbotx.io/business/errors"
 import { db, eq } from "@chatbotx.io/database/client"
 import {
   type ContactSource,
@@ -39,6 +40,7 @@ import type {
   MessageModel,
 } from "@chatbotx.io/database/types"
 import {
+  AppointmentTokenInvalidException,
   parseAppointmentCancelPostback,
   verifyAppointmentCancelPostback,
 } from "@chatbotx.io/encryption"
@@ -173,6 +175,7 @@ export const receiveMessage = async (
   quickReplyAction: string | null
   ref?: string | null
   channelType: "instagram" | "instagramFacebook"
+  appointmentCancelHandled: boolean
 }> => {
   setWebhookExecutionContext({ source: "webhook" })
 
@@ -303,6 +306,7 @@ export const receiveMessage = async (
   }
 
   let createdMessage: (MessageModel & { attachments: unknown[] }) | null = null
+  let appointmentCancelHandled = false
   if (incomingMessage) {
     const { message: newMessage, isNew: isNewMessage } =
       await saveAndBroadcastMessage({
@@ -328,6 +332,7 @@ export const receiveMessage = async (
           contactInbox,
           incomingContact,
         })
+        appointmentCancelHandled = handled
         if (handled) {
           postbackAction = null
         }
@@ -409,6 +414,7 @@ export const receiveMessage = async (
     quickReplyAction,
     ref,
     channelType,
+    appointmentCancelHandled,
   }
 }
 
@@ -564,24 +570,43 @@ async function tryHandleAppointmentCancelToken(input: {
 
     return true
   } catch (error) {
-    logger.warn(
+    // A bad token (expired/tampered/malformed) or a business rule (e.g. the
+    // appointment no longer exists) are expected outcomes — tell the contact.
+    // Anything else (DB/Redis blip, etc.) is unexpected: don't claim it was a
+    // dead link, and rethrow so the job fails and BullMQ retries it.
+    if (
+      error instanceof AppointmentTokenInvalidException ||
+      error instanceof ChatbotXException
+    ) {
+      logger.warn(
+        {
+          error: normalizeError(error),
+          conversationId: conversation.id,
+          contactInboxId: contactInbox.id,
+        },
+        "Appointment cancel postback failed",
+      )
+      await sendAppointmentCancelFeedback({
+        conversation,
+        contactInbox,
+        text: resolveAppointmentCancelFeedbackText({
+          reason: "unavailable",
+          contactInbox,
+          incomingContact,
+        }),
+      })
+      return false
+    }
+
+    logger.error(
       {
         error: normalizeError(error),
         conversationId: conversation.id,
         contactInboxId: contactInbox.id,
       },
-      "Appointment cancel postback failed",
+      "Appointment cancel postback failed unexpectedly",
     )
-    await sendAppointmentCancelFeedback({
-      conversation,
-      contactInbox,
-      text: resolveAppointmentCancelFeedbackText({
-        reason: "unavailable",
-        contactInbox,
-        incomingContact,
-      }),
-    })
-    return false
+    throw error
   }
 }
 

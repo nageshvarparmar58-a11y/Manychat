@@ -78,9 +78,18 @@ async function startIntegrationWorker() {
               quickReplyAction,
               conversation,
               channelType,
+              appointmentCancelHandled,
             } = await receiveMessage(job.data.data)
 
             if (!message) {
+              return
+            }
+
+            // Already fully handled (cancel confirmed + feedback sent) inside
+            // receiveMessage. The channel echoes the button title back as
+            // message.text, which would otherwise look like real contact
+            // input to the routing/fallback logic below.
+            if (appointmentCancelHandled) {
               return
             }
 
