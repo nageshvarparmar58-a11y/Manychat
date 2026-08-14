@@ -1,3 +1,4 @@
+import { AppointmentTokenInvalidException } from "@chatbotx.io/encryption"
 import { UnrecoverableError } from "bullmq"
 import { beforeEach, describe, expect, test, vi } from "vitest"
 
@@ -31,6 +32,11 @@ const {
   mockContactUpdate,
   mockUpdateTracking,
   mockInvalidateTracking,
+  mockWorkspaceIsActiveNow,
+  mockAppointmentCancelByToken,
+  mockParseAppointmentCancelPostback,
+  mockVerifyAppointmentCancelPostback,
+  mockChatQueueAdd,
 } = vi.hoisted(() => {
   const mockDbSet = vi.fn()
   const updateChain = { set: mockDbSet, where: vi.fn() }
@@ -83,11 +89,18 @@ const {
     mockDbCount,
     mockCreateNewContactWithMac: vi.fn(),
     mockWorkspaceFind: vi.fn().mockResolvedValue(null),
+    mockWorkspaceIsActiveNow: vi.fn().mockReturnValue(true),
     mockQuotaIncrement: vi.fn().mockResolvedValue(undefined),
     mockUpdateTracking: vi
       .fn()
       .mockResolvedValue({ cacheTags: ["contacts:contact-1:contact-inboxes"] }),
     mockInvalidateTracking: vi.fn().mockResolvedValue(undefined),
+    mockAppointmentCancelByToken: vi.fn().mockResolvedValue({
+      cancellable: true,
+    }),
+    mockParseAppointmentCancelPostback: vi.fn().mockReturnValue(null),
+    mockVerifyAppointmentCancelPostback: vi.fn(),
+    mockChatQueueAdd: vi.fn().mockResolvedValue(undefined),
   }
 })
 
@@ -134,6 +147,9 @@ vi.mock("@chatbotx.io/database/schema", () => ({
 }))
 
 vi.mock("@chatbotx.io/business", () => ({
+  appointmentService: {
+    cancelAppointmentByToken: mockAppointmentCancelByToken,
+  },
   broadcastToWorkspaceParty: mockBroadcast,
   buildContext: mockBuildContext,
   resolveTenantSettings: mockresolveTenantSettings,
@@ -155,7 +171,7 @@ vi.mock("@chatbotx.io/business", () => ({
       endTime: null,
       timezone: "UTC",
     }),
-    isActiveNow: vi.fn().mockReturnValue(true),
+    isActiveNow: mockWorkspaceIsActiveNow,
   },
   quotaEnforcementService: {
     increment: mockQuotaIncrement,
@@ -168,6 +184,12 @@ vi.mock("@chatbotx.io/business", () => ({
   messageCleanupService: {
     cancelByInboxSource: vi.fn().mockResolvedValue(undefined),
   },
+  normalizeLanguage: (language: string | null | undefined) =>
+    language === "vi" || language === "en" ? language : undefined,
+  resolveAppointmentCopy: (
+    language: string | null | undefined,
+    dictionary: { en: Record<string, string>; vi: Record<string, string> },
+  ) => (language === "vi" ? dictionary.vi : dictionary.en),
 }))
 
 vi.mock("@chatbotx.io/event-bus", () => ({
@@ -211,7 +233,23 @@ vi.mock("@chatbotx.io/flow-config", async (importOriginal) => {
   return { ...actual }
 })
 
+vi.mock("@chatbotx.io/encryption", () => ({
+  parseAppointmentCancelPostback: mockParseAppointmentCancelPostback,
+  verifyAppointmentCancelPostback: mockVerifyAppointmentCancelPostback,
+  AppointmentTokenInvalidException: class AppointmentTokenInvalidException extends Error {},
+}))
+
+vi.mock("@chatbotx.io/business/errors", () => ({
+  ChatbotXException: class ChatbotXException extends Error {},
+}))
+
 vi.mock("@chatbotx.io/worker-config", () => ({
+  ChatJobAction: {
+    sendChatMessage: "sendChatMessage",
+  },
+  chatQueue: {
+    add: mockChatQueueAdd,
+  },
   IntegrationJobAction: {
     runFlowPostback: "runFlowPostback",
     runFlowQuickReply: "runFlowQuickReply",
@@ -415,6 +453,16 @@ describe("receiveMessage — message repository branch", () => {
     mockEmit.mockResolvedValue(undefined)
     mockBroadcast.mockReturnValue(undefined)
     mockIntegrationQueueAdd.mockResolvedValue(undefined)
+    mockChatQueueAdd.mockResolvedValue(undefined)
+    mockAppointmentCancelByToken.mockResolvedValue({ cancellable: true })
+    mockParseAppointmentCancelPostback.mockReturnValue(null)
+    mockVerifyAppointmentCancelPostback.mockResolvedValue({
+      workspaceId: "ws-1",
+      appointmentId: "appointment-1",
+      contactId: "contact-1",
+      contactInboxId: "ci-1",
+    })
+    mockWorkspaceIsActiveNow.mockReturnValue(true)
   })
 
   test("calls repository.createOrUpdate() when message has no attachments", async () => {
@@ -727,6 +775,128 @@ describe("receiveMessage — message repository branch", () => {
       kind: "postback",
       data: expect.objectContaining({ action: postbackAction }),
     })
+  })
+
+  test("sends Vietnamese feedback instead of going silent when an appointment cancel token is invalid", async () => {
+    mockParseAppointmentCancelPostback.mockReturnValue("cancel-token")
+    mockVerifyAppointmentCancelPostback.mockRejectedValue(
+      new AppointmentTokenInvalidException("token expired"),
+    )
+    mockRunChannelHandler.mockResolvedValue({
+      message: { ...baseIncomingMessage, attachments: [] },
+      contact: { sourceId: "psid-123", firstName: "Test", language: "vi" },
+      postbackAction: "cancel-token",
+      quickReplyAction: null,
+      ref: null,
+    })
+
+    const result = await receiveMessage(baseProps)
+
+    expect(mockAppointmentCancelByToken).not.toHaveBeenCalled()
+    expect(mockChatQueueAdd).toHaveBeenCalledWith("sendChatMessage", {
+      type: "sendChatMessage",
+      data: expect.objectContaining({
+        conversation: expect.objectContaining({ id: fakeConversation.id }),
+        contactInbox: expect.objectContaining({ id: fakeContactInbox.id }),
+        text: "Liên kết hủy lịch đã hết hạn hoặc không còn khả dụng.",
+      }),
+    })
+    // Verification itself failed (not just "not cancellable"), so the
+    // postback was never claimed — caller falls through to normal routing.
+    expect(result.appointmentCancelHandled).toBe(false)
+  })
+
+  test("sends English feedback for appointment cancel postbacks when the workspace is inactive", async () => {
+    mockParseAppointmentCancelPostback.mockReturnValue("cancel-token")
+    mockWorkspaceIsActiveNow.mockReturnValue(false)
+    mockRunChannelHandler.mockResolvedValue({
+      message: { ...baseIncomingMessage, attachments: [] },
+      contact: { sourceId: "psid-123", firstName: "Test", language: "en" },
+      postbackAction: "cancel-token",
+      quickReplyAction: null,
+      ref: null,
+    })
+
+    const result = await receiveMessage(baseProps)
+
+    expect(mockAppointmentCancelByToken).not.toHaveBeenCalled()
+    expect(mockChatQueueAdd).toHaveBeenCalledWith("sendChatMessage", {
+      type: "sendChatMessage",
+      data: expect.objectContaining({
+        conversation: expect.objectContaining({ id: fakeConversation.id }),
+        contactInbox: expect.objectContaining({ id: fakeContactInbox.id }),
+        text: "This appointment cannot be cancelled because the workspace is currently inactive.",
+      }),
+    })
+    expect(result.appointmentCancelHandled).toBe(true)
+  })
+
+  test("falls back to English feedback when an appointment cancel token is valid but no longer cancellable", async () => {
+    mockParseAppointmentCancelPostback.mockReturnValue("cancel-token")
+    mockAppointmentCancelByToken.mockResolvedValue({ cancellable: false })
+    mockRunChannelHandler.mockResolvedValue({
+      message: { ...baseIncomingMessage, attachments: [] },
+      contact: { sourceId: "psid-123", firstName: "Test", language: "xx" },
+      postbackAction: "cancel-token",
+      quickReplyAction: null,
+      ref: null,
+    })
+
+    const result = await receiveMessage(baseProps)
+
+    expect(mockAppointmentCancelByToken).toHaveBeenCalled()
+    expect(mockChatQueueAdd).toHaveBeenCalledWith("sendChatMessage", {
+      type: "sendChatMessage",
+      data: expect.objectContaining({
+        conversation: expect.objectContaining({ id: fakeConversation.id }),
+        contactInbox: expect.objectContaining({ id: fakeContactInbox.id }),
+        text: "This cancellation link has expired or is no longer available.",
+      }),
+    })
+    expect(result.appointmentCancelHandled).toBe(true)
+  })
+
+  test("returns appointmentCancelHandled=true and skips postback dispatch when an appointment cancel token is successfully claimed", async () => {
+    mockParseAppointmentCancelPostback.mockReturnValue("cancel-token")
+    mockRunChannelHandler.mockResolvedValue({
+      message: { ...baseIncomingMessage, attachments: [] },
+      contact: { sourceId: "psid-123", firstName: "Test", language: "en" },
+      postbackAction: "cancel-token",
+      quickReplyAction: null,
+      ref: null,
+    })
+
+    const result = await receiveMessage(baseProps)
+
+    expect(mockAppointmentCancelByToken).toHaveBeenCalled()
+    expect(result.appointmentCancelHandled).toBe(true)
+    expect(result.postbackAction).toBeNull()
+    expect(mockAutomatedResponseEnqueueFlowAction).not.toHaveBeenCalled()
+  })
+
+  test("rethrows and does not send a misleading 'expired' message when appointment cancel verification fails unexpectedly", async () => {
+    mockParseAppointmentCancelPostback.mockReturnValue("cancel-token")
+    mockVerifyAppointmentCancelPostback.mockRejectedValue(
+      new Error("ECONNRESET"),
+    )
+    mockRunChannelHandler.mockResolvedValue({
+      message: { ...baseIncomingMessage, attachments: [] },
+      contact: { sourceId: "psid-123", firstName: "Test", language: "en" },
+      postbackAction: "cancel-token",
+      quickReplyAction: null,
+      ref: null,
+    })
+
+    await expect(receiveMessage(baseProps)).rejects.toThrow("ECONNRESET")
+
+    expect(mockChatQueueAdd).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: fakeConversation.id,
+        contactInboxId: fakeContactInbox.id,
+      }),
+      "Appointment cancel postback failed unexpectedly",
+    )
   })
 
   test("drops garbage quick reply action and returns it as null", async () => {

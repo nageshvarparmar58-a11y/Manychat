@@ -1,5 +1,6 @@
 import { automatedResponseService } from "@chatbotx.io/automated-response"
 import {
+  appointmentService,
   broadcastToWorkspaceParty,
   buildContext,
   type ContactInboxTrackingData,
@@ -8,12 +9,17 @@ import {
   conversationService,
   messageCleanupService,
   quotaEnforcementService,
+  resolveAppointmentCopy,
   resolveTenantSettings,
   updateContactFromMessage,
   workspaceService,
 } from "@chatbotx.io/business"
 import { resolveLastUserInputTracking } from "@chatbotx.io/business/contact-inbox"
-import { finalizeContactProfile } from "@chatbotx.io/business/contact-locale"
+import {
+  finalizeContactProfile,
+  normalizeLanguage,
+} from "@chatbotx.io/business/contact-locale"
+import { ChatbotXException } from "@chatbotx.io/business/errors"
 import { db, eq } from "@chatbotx.io/database/client"
 import {
   type ContactSource,
@@ -33,6 +39,11 @@ import type {
   InboxModel,
   MessageModel,
 } from "@chatbotx.io/database/types"
+import {
+  AppointmentTokenInvalidException,
+  parseAppointmentCancelPostback,
+  verifyAppointmentCancelPostback,
+} from "@chatbotx.io/encryption"
 import { emit } from "@chatbotx.io/event-bus"
 import {
   emitContactCreated,
@@ -56,6 +67,8 @@ import {
 } from "@chatbotx.io/sdk"
 import { createId } from "@chatbotx.io/utils"
 import {
+  ChatJobAction,
+  chatQueue,
   IntegrationJobAction,
   type IntegrationJobDeleteIncomingComment,
   type IntegrationJobReceiveComment,
@@ -64,6 +77,7 @@ import {
   integrationQueue,
 } from "@chatbotx.io/worker-config"
 import { UnrecoverableError } from "bullmq"
+import { normalizeError } from "universal-error-normalizer"
 import { logger } from "../../lib/logger"
 import {
   allIntegrations,
@@ -100,6 +114,42 @@ const correctStoryReplyDirectionForNewContact = (
   return message
 }
 
+const APPOINTMENT_CANCEL_FEEDBACK_COPY = {
+  en: {
+    unavailable:
+      "This cancellation link has expired or is no longer available.",
+    workspaceInactive:
+      "This appointment cannot be cancelled because the workspace is currently inactive.",
+  },
+  vi: {
+    unavailable: "Liên kết hủy lịch đã hết hạn hoặc không còn khả dụng.",
+    workspaceInactive: "Không thể hủy lịch vì workspace đang tạm ngưng.",
+  },
+} as const
+
+type AppointmentCancelFeedbackReason =
+  keyof (typeof APPOINTMENT_CANCEL_FEEDBACK_COPY)["en"]
+
+const resolveAppointmentCancelFeedbackText = ({
+  reason,
+  contactInbox,
+  incomingContact,
+}: {
+  reason: AppointmentCancelFeedbackReason
+  contactInbox: ContactInboxModel
+  incomingContact: IncomingContact
+}) => {
+  const language =
+    normalizeLanguage(contactInbox.language) ??
+    normalizeLanguage(incomingContact.language) ??
+    normalizeLanguage(incomingContact.locale) ??
+    "en"
+
+  return resolveAppointmentCopy(language, APPOINTMENT_CANCEL_FEEDBACK_COPY)[
+    reason
+  ]
+}
+
 export const metaReferralToContactSource = (
   raw?: string | null,
 ): ContactSource | undefined => {
@@ -125,6 +175,7 @@ export const receiveMessage = async (
   quickReplyAction: string | null
   ref?: string | null
   channelType: "instagram" | "instagramFacebook"
+  appointmentCancelHandled: boolean
 }> => {
   setWebhookExecutionContext({ source: "webhook" })
 
@@ -184,7 +235,9 @@ export const receiveMessage = async (
     ref,
     referralSource,
   } = parsedMessage
-  const postbackAction = sanitizeFlowAction(rawPostbackAction, {
+  const appointmentCancelToken =
+    parseAppointmentCancelPostback(rawPostbackAction)
+  let postbackAction = sanitizeFlowAction(rawPostbackAction, {
     kind: "postback",
     integrationType,
     integrationIdentifier,
@@ -253,6 +306,7 @@ export const receiveMessage = async (
   }
 
   let createdMessage: (MessageModel & { attachments: unknown[] }) | null = null
+  let appointmentCancelHandled = false
   if (incomingMessage) {
     const { message: newMessage, isNew: isNewMessage } =
       await saveAndBroadcastMessage({
@@ -266,6 +320,23 @@ export const receiveMessage = async (
 
     if (isNewMessage) {
       createdMessage = newMessage
+
+      if (appointmentCancelToken) {
+        // Appointment-cancel links are a signed webview token, not a
+        // flow-config button payload (see tryHandleAppointmentCancelToken for
+        // why this can't be a generic postback-dispatch entry).
+        const handled = await tryHandleAppointmentCancelToken({
+          rawPostbackAction,
+          isWorkspaceActive,
+          conversation,
+          contactInbox,
+          incomingContact,
+        })
+        appointmentCancelHandled = handled
+        if (handled) {
+          postbackAction = null
+        }
+      }
 
       if (postbackAction && isWorkspaceActive) {
         await automatedResponseService.enqueueFlowAction({
@@ -343,6 +414,7 @@ export const receiveMessage = async (
     quickReplyAction,
     ref,
     channelType,
+    appointmentCancelHandled,
   }
 }
 
@@ -413,6 +485,129 @@ const parseIncomingLocation = (
   }
 
   return { latitude, longitude }
+}
+
+async function sendAppointmentCancelFeedback(input: {
+  conversation: ConversationModel
+  contactInbox: ContactInboxModel
+  text: string
+}) {
+  try {
+    await chatQueue.add(ChatJobAction.sendChatMessage, {
+      type: ChatJobAction.sendChatMessage,
+      data: {
+        conversation: input.conversation,
+        contactInbox: input.contactInbox,
+        text: input.text,
+      },
+    })
+  } catch (error) {
+    logger.warn(
+      {
+        err: normalizeError(error),
+        conversationId: input.conversation.id,
+        contactInboxId: input.contactInbox.id,
+        action: "sendAppointmentCancelFeedback",
+      },
+      "Failed to send appointment cancel feedback",
+    )
+  }
+}
+
+// Appointment-cancel links are delivered as a signed webview token
+// (buildAppointmentCancelPostback) embedded in a channel button postback, not
+// as a flow-config button payload (encodeButtonPayload/decodeButtonPayload) —
+// so it can't be represented as an entry in the generic postback dispatch
+// table (sanitizeFlowAction + automatedResponseService.enqueueFlowAction),
+// which only understands flow-id-keyed payloads. Handled here as a
+// standalone, clearly-named check instead. Returns whether the token was
+// successfully verified (and therefore claimed the postback, so the caller
+// should not also run the generic postback dispatch for it).
+async function tryHandleAppointmentCancelToken(input: {
+  rawPostbackAction: string | null
+  isWorkspaceActive: boolean
+  conversation: ConversationModel
+  contactInbox: ContactInboxModel
+  incomingContact: IncomingContact
+}): Promise<boolean> {
+  const {
+    rawPostbackAction,
+    isWorkspaceActive,
+    conversation,
+    contactInbox,
+    incomingContact,
+  } = input
+
+  try {
+    const payload = await verifyAppointmentCancelPostback(
+      rawPostbackAction ?? "",
+    )
+
+    if (isWorkspaceActive) {
+      const result = await appointmentService.cancelAppointmentByToken(payload)
+      if (!result.cancellable) {
+        await sendAppointmentCancelFeedback({
+          conversation,
+          contactInbox,
+          text: resolveAppointmentCancelFeedbackText({
+            reason: "unavailable",
+            contactInbox,
+            incomingContact,
+          }),
+        })
+      }
+    } else {
+      await sendAppointmentCancelFeedback({
+        conversation,
+        contactInbox,
+        text: resolveAppointmentCancelFeedbackText({
+          reason: "workspaceInactive",
+          contactInbox,
+          incomingContact,
+        }),
+      })
+    }
+
+    return true
+  } catch (error) {
+    // A bad token (expired/tampered/malformed) or a business rule (e.g. the
+    // appointment no longer exists) are expected outcomes — tell the contact.
+    // Anything else (DB/Redis blip, etc.) is unexpected: don't claim it was a
+    // dead link, and rethrow so the job fails and BullMQ retries it.
+    if (
+      error instanceof AppointmentTokenInvalidException ||
+      error instanceof ChatbotXException
+    ) {
+      logger.warn(
+        {
+          error: normalizeError(error),
+          conversationId: conversation.id,
+          contactInboxId: contactInbox.id,
+        },
+        "Appointment cancel postback failed",
+      )
+      await sendAppointmentCancelFeedback({
+        conversation,
+        contactInbox,
+        text: resolveAppointmentCancelFeedbackText({
+          reason: "unavailable",
+          contactInbox,
+          incomingContact,
+        }),
+      })
+      return false
+    }
+
+    logger.error(
+      {
+        error: normalizeError(error),
+        conversationId: conversation.id,
+        contactInboxId: contactInbox.id,
+      },
+      "Appointment cancel postback failed unexpectedly",
+    )
+    throw error
+  }
 }
 
 // Creates or updates the message row (deduplicates webhook retries via sourceId),
